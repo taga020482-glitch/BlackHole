@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <style>
+    * { margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: transparent !important; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <canvas id="gl"></canvas>
+  <script id="vs" type="x-shader/x-vertex">
+    attribute vec2 pos;
+    void main() { gl_Position = vec4(pos, 0.0, 1.0); }
+  </script>
+  <script id="fs" type="x-shader/x-fragment">
+    precision highp float;
+    uniform vec2 uRes;
+    uniform float uTime;
+    uniform vec2 uOffset;
+    uniform float uTilt;
+    uniform float uScale;
+    uniform float uPulse;
+    uniform vec3 uColCore;
+    uniform vec3 uColEdge;
+
+    float hash(vec2 p) {
+      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+    }
+
+    float noise(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+        f.y
+      );
+    }
+
+    float fbm(vec2 p) {
+      float v = 0.0, a = 0.5;
+      for (int i = 0; i < 5; i++) {
+        v += a * noise(p);
+        p *= 2.05;
+        a *= 0.5;
+      }
+      return v;
+    }
+
+    void main() {
+      vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / min(uRes.x, uRes.y);
+      uv -= uOffset;
+      uv /= uScale;
+
+      float c = cos(uTilt), s = sin(uTilt);
+      uv = mat2(c, -s, s, c) * uv;
+
+      float r = length(uv);
+      float bhRadius = 0.17 + uPulse * 0.015;
+
+      // Гравитационное искривление лучей (Эйнштейновское линзирование)
+      float warp = bhRadius * bhRadius / max(r * r, 0.004);
+      vec2 diskUV = uv * vec2(1.0, 3.6);
+      float diskDist = length(diskUV);
+
+      // Верхняя и нижняя световые арки от искривлённого заднего диска
+      vec2 archUV = uv * vec2(1.05, 1.18);
+      float archR = length(archUV);
+      float archBand = exp(-pow((archR - bhRadius * 1.38) * 14.0, 2.0)) * smoothstep(0.02, 0.14, abs(uv.y));
+
+      // Основной экваториальный аккреционный диск
+      float angle = atan(diskUV.y, diskUV.x);
+      float spiral = angle + 4.5 / (diskDist + 0.18) - uTime * 2.2;
+      float gas = fbm(vec2(diskDist * 14.0 - uTime * 1.4, spiral * 2.2));
+      float gas2 = fbm(vec2(diskDist * 26.0 + uTime * 0.9, spiral * 4.0));
+      float rings = 0.55 + 0.45 * sin(diskDist * 45.0 - uTime * 3.0 + gas * 4.0);
+
+      float diskMask = smoothstep(bhRadius * 0.92, bhRadius * 1.12, diskDist) * exp(-max(0.0, diskDist - bhRadius) * 4.2);
+      float doppler = 0.72 + 0.38 * (-uv.x / max(r, 0.05));
+      float diskIntensity = diskMask * (gas * 0.65 + gas2 * 0.35) * rings * doppler * 1.85;
+
+      // Гравитационная арка (свет из-за чёрной дыры)
+      float archAng = atan(archUV.y, archUV.x);
+      float archGas = fbm(vec2(archR * 18.0, archAng * 3.0 + uTime * 1.8));
+      float archIntensity = archBand * (0.55 + 0.45 * archGas) * doppler * 1.35;
+
+      // Ослепительное фотонное кольцо на границе горизонта событий
+      float photonRing = exp(-abs(r - bhRadius * 1.03) * 65.0) * (1.25 + uPulse * 0.6);
+
+      // Ореол рассеяния вокруг дыры
+      float halo = exp(-r * 4.2) * 0.38;
+
+      float totalGlow = diskIntensity + archIntensity + photonRing + halo;
+      vec3 col = mix(uColEdge, uColCore, clamp(totalGlow * 0.75, 0.0, 1.0)) * totalGlow;
+      col += vec3(1.0, 0.96, 0.9) * pow(clamp(totalGlow * 0.55, 0.0, 1.0), 3.0);
+
+      // Горизонт событий (абсолютно чёрная сфера в центре)
+      float holeMask = smoothstep(bhRadius * 0.97, bhRadius * 1.01, r);
+      col *= holeMask;
+
+      // Прозрачность фона: видна только сама дыра и её свечение поверх обоев!
+      float eventHorizonAlpha = (1.0 - holeMask) * 0.96;
+      float glowAlpha = clamp(totalGlow * 0.95, 0.0, 1.0);
+      float alpha = max(eventHorizonAlpha, glowAlpha);
+
+      gl_FragColor = vec4(col, alpha);
+    }
+  </script>
+<script>
+    const canvas = document.getElementById('gl');
+    const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: false, antialias: true });
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    function resize() {
+      canvas.width = window.innerWidth * dpr;
+      canvas.height = window.innerHeight * dpr;
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    function compile(type, id) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, document.getElementById(id).textContent);
+      gl.compileShader(sh);
+      return sh;
+    }
+
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, 'vs'));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, 'fs'));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const posLoc = gl.getAttribLocation(prog, 'pos');
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+    const uRes = gl.getUniformLocation(prog, 'uRes');
+    const uTime = gl.getUniformLocation(prog, 'uTime');
+    const uOffset = gl.getUniformLocation(prog, 'uOffset');
+    const uTilt = gl.getUniformLocation(prog, 'uTilt');
+    const uScale = gl.getUniformLocation(prog, 'uScale');
+    const uPulse = gl.getUniformLocation(prog, 'uPulse');
+    const uColCore = gl.getUniformLocation(prog, 'uColCore');
+    const uColEdge = gl.getUniformLocation(prog, 'uColEdge');
+
+    const palettes = [
+      { core: [1.0, 0.85, 0.55], edge: [0.95, 0.35, 0.05] }, // Золотая Гаргантюа (Интерстеллар)
+      { core: [0.65, 0.92, 1.0], edge: [0.05, 0.45, 1.0] },  // Голубой Квазар
+      { core: [1.0, 0.55, 0.70], edge: [0.85, 0.05, 0.25] }  // Багровая Сингулярность
+    ];
+    let palIdx = 0;
+    let holeScale = 1.05;
+    let pulse = 0.0;
+    let targetX = 0, targetY = 0.04, curX = 0, curY = 0.04;
+    let targetRoll = -0.22, curRoll = -0.22;
+
+    window.nextTheme = () => { palIdx = (palIdx + 1) % palettes.length; };
+    window.toggleSize = () => { holeScale = holeScale > 1.2 ? 1.05 : 1.48; };
+    window.onTap = () => { pulse = 1.0; };
+    window.setTilt = (tx, ty) => {
+      targetX = Math.max(-0.22, Math.min(0.22, -tx * 0.025));
+      targetY = Math.max(-0.25, Math.min(0.35, 0.04 + (ty - 6.0) * 0.02));
+      targetRoll = -0.22 - tx * 0.045;
+    };
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    let last = performance.now();
+    function render(now) {
+      requestAnimationFrame(render);
+      const dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+
+      curX += (targetX - curX) * Math.min(1, dt * 8);
+      curY += (targetY - curY) * Math.min(1, dt * 8);
+      curRoll += (targetRoll - curRoll) * Math.min(1, dt * 8);
+      pulse = Math.max(0, pulse - dt * 1.8);
+
+      const pal = palettes[palIdx];
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+
+      gl.uniform2f(uRes, canvas.width, canvas.height);
+      gl.uniform1f(uTime, now * 0.001);
+      gl.uniform2f(uOffset, curX, curY);
+      gl.uniform1f(uTilt, curRoll);
+      gl.uniform1f(uScale, holeScale);
+      gl.uniform1f(uPulse, pulse);
+      gl.uniform3f(uColCore, pal.core[0], pal.core[1], pal.core[2]);
+      gl.uniform3f(uColEdge, pal.edge[0], pal.edge[1], pal.edge[2]);
+
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
